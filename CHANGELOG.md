@@ -23,6 +23,18 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- **A failed recreate no longer loses the container.** CNAF used to remove a
+  dependent before creating its replacement, so if `docker run` failed (for
+  example because the image could not be pulled while the network was down)
+  the container was simply gone until you added it again from its template.
+  The old container is now kept under the name `<name>-cnaf-old` until the new
+  one exists, and put back in place if the recreate fails.
+- **Dependents without an Unraid template are left alone.** A container that
+  shares the master's network but was not created from an Unraid template
+  (started with `docker run`, or CNAF used outside Unraid) used to be removed
+  and then not recreated, because the missing template was only noticed
+  afterwards. CNAF now checks first and logs that you need to recreate it
+  yourself.
 - **Dependents left behind by a plain restart are repaired at startup.** A
   plain `docker restart` keeps the master's id but gives it a new network, so
   a dependent that kept running has no network even though its settings look

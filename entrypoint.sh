@@ -301,6 +301,8 @@ get_stale_dependents() {
     local stale=()
 
     for container in $(docker ps -a --format "{{.Names}}"); do
+        # Our own backups from a recreate in progress or a failed one.
+        case "${container}" in *-cnaf-old) continue ;; esac
         [ "$container" = "$MASTER_CONTAINER" ] && continue
         local network_mode target
         network_mode=$(docker inspect $container --format "{{.HostConfig.NetworkMode}}" 2>/dev/null)
@@ -339,6 +341,8 @@ get_dependent_containers() {
     [ -n "${master_id}" ] || return 0
     
     for container in $(docker ps -a --format "{{.Names}}"); do
+        # Our own backups from a recreate in progress or a failed one.
+        case "${container}" in *-cnaf-old) continue ;; esac
         if [ "$container" != "$MASTER_CONTAINER" ]; then
             network_mode=$(docker inspect $container --format "{{.HostConfig.NetworkMode}}" 2>/dev/null)
             if [[ $network_mode == container:$master_id* ]]; then
@@ -586,6 +590,16 @@ process_dependent() {
         return 0
     fi
 
+    # Never remove what cannot be recreated, part two. Recreation reads the
+    # container's Unraid template, and the check used to come after the
+    # container was already stopped and removed, so a dependent without one
+    # (started with docker run, or CNAF used outside Unraid) was lost.
+    if [ ! -f "/templates/my-${CONTAINER}.xml" ]; then
+        log_message "⊘ ${CONTAINER} has no Unraid template (my-${CONTAINER}.xml), so CNAF cannot recreate it and leaves it untouched"
+        log_message "  Recreate it yourself so it joins the current ${MASTER_CONTAINER}."
+        return 0
+    fi
+
     CONTAINER_STATE=$(docker inspect ${CONTAINER} --format "{{.State.Status}}" 2>/dev/null)
     WAS_RUNNING=false
     if [ "$CONTAINER_STATE" == "running" ]; then
@@ -604,41 +618,87 @@ process_dependent() {
 
     STOP_OUTPUT=$(docker stop ${CONTAINER} 2>&1) \
         || log_message "  docker stop ${CONTAINER} failed: ${STOP_OUTPUT}"
-    RM_OUTPUT=$(docker rm ${CONTAINER} 2>&1)
+    if [ "$(docker inspect ${CONTAINER} --format '{{.State.Status}}' 2>/dev/null)" = "running" ]; then
+        # Going on would start a second copy next to it.
+        log_message "✗ ERROR: ${CONTAINER} is still running after docker stop, left untouched"
+        return 0
+    fi
+    # Keep the old container until the new one exists. It used to be
+    # removed first, so a failed docker run (image not pullable while the
+    # network is down, a broken template) left no container at all. Now it
+    # is renamed out of the way, deleted only after a successful recreate,
+    # and renamed back if the recreate fails.
+    local BACKUP="${CONTAINER}-cnaf-old" RENAME_OUTPUT
+    if docker inspect "${BACKUP}" >/dev/null 2>&1; then
+        log_message "✗ ERROR: ${BACKUP} already exists from an earlier failed attempt, so ${CONTAINER} is left untouched. Check both and remove the one you do not need."
+        return 0
+    fi
+    local RENAMED=false
+    RENAME_OUTPUT=$(docker rename ${CONTAINER} ${BACKUP} 2>&1) && RENAMED=true
     if docker inspect ${CONTAINER} >/dev/null 2>&1; then
-        # Removal failed, so docker run would only fail on the name.
-        # Before this check the failure was hidden by 2>/dev/null and
-        # the next step reported a confusing name conflict instead.
+        # The name is still taken: the rename failed, or something else
+        # recreated the container in the meantime.
         if verify_dependent ${CONTAINER} ${NEW_MASTER_ID:0:12}; then
-            log_message "⊘ ${CONTAINER} could not be removed but is already on the current ${MASTER_CONTAINER}, left as is"
+            log_message "⊘ ${CONTAINER} is already on the current ${MASTER_CONTAINER}, left as is"
+            # If our rename did go through, the old container is now
+            # redundant.
+            docker rm "${BACKUP}" >/dev/null 2>&1
+        elif docker inspect "${BACKUP}" >/dev/null 2>&1; then
+            log_message "✗ ERROR: ${CONTAINER} was recreated by something else but is not on the current ${MASTER_CONTAINER}; the previous one is kept as ${BACKUP}"
         else
-            log_message "✗ ERROR: could not remove ${CONTAINER}: ${RM_OUTPUT}"
+            log_message "✗ ERROR: could not rename ${CONTAINER} out of the way: ${RENAME_OUTPUT}"
         fi
         return 0
     fi
 
-    recreate_container_from_template ${CONTAINER}
-
-    if [ $? -eq 0 ]; then
+    if recreate_container_from_template ${CONTAINER}; then
         if verify_dependent ${CONTAINER} ${NEW_MASTER_ID:0:12}; then
             log_message "✓ ${CONTAINER} recreated successfully!"
         else
             log_message "✗ ERROR: ${CONTAINER} was recreated but is not on the current ${MASTER_CONTAINER}"
         fi
+        if [ "${RENAMED}" = true ]; then
+            RM_OUTPUT=$(docker rm "${BACKUP}" 2>&1) \
+                || log_message "  could not remove the old container ${BACKUP}: ${RM_OUTPUT}"
+        fi
 
         if [ "$WAS_RUNNING" = false ]; then
-            docker stop ${CONTAINER} 2>/dev/null
+            docker stop ${CONTAINER} >/dev/null 2>&1
             log_message "${CONTAINER} stopped (preserving original state)"
         fi
-    else
-        # A name conflict here means something else recreated it first,
-        # usually Unraid's own dependent rebuild. That is not a failure
-        # if the result is correct, so check before crying wolf.
-        if verify_dependent ${CONTAINER} ${NEW_MASTER_ID:0:12}; then
-            log_message "⊘ ${CONTAINER} was already recreated by something else, left as is"
-        else
-            log_message "✗ ERROR: Failed to recreate ${CONTAINER}"
+        return 0
+    fi
+
+    # The recreate failed. A *running* container under the name means
+    # something else, usually Unraid's own dependent rebuild, created it
+    # first. One that is not running is most likely our own: docker run
+    # creates the container before starting it, and leaves it behind when
+    # the start fails (a master that is down again, a missing device).
+    # Remove that one (never with -f) so the previous container can go back.
+    if [ "$(docker inspect ${CONTAINER} --format '{{.State.Status}}' 2>/dev/null)" != "running" ] \
+        && docker inspect ${CONTAINER} >/dev/null 2>&1; then
+        RM_OUTPUT=$(docker rm ${CONTAINER} 2>&1) \
+            || log_message "  could not remove the failed new ${CONTAINER}: ${RM_OUTPUT}"
+    fi
+    if [ "$(docker inspect ${CONTAINER} --format '{{.State.Status}}' 2>/dev/null)" = "running" ] \
+        && verify_dependent ${CONTAINER} ${NEW_MASTER_ID:0:12}; then
+        log_message "⊘ ${CONTAINER} was already recreated by something else, left as is"
+        docker rm "${BACKUP}" >/dev/null 2>&1
+        return 0
+    fi
+    if docker inspect ${CONTAINER} >/dev/null 2>&1; then
+        log_message "✗ ERROR: Failed to recreate ${CONTAINER}. The container now called ${CONTAINER} is not on the current ${MASTER_CONTAINER}; the previous one is kept as ${BACKUP}. Remove whichever you do not need."
+        return 0
+    fi
+    if docker rename "${BACKUP}" ${CONTAINER} >/dev/null 2>&1; then
+        log_message "✗ ERROR: Failed to recreate ${CONTAINER}. The previous container is back in place"
+        if [ "$WAS_RUNNING" = true ]; then
+            local START_OUTPUT
+            START_OUTPUT=$(docker start ${CONTAINER} 2>&1) \
+                || log_message "  it could not be started again (expected if ${MASTER_CONTAINER} got a new id): ${START_OUTPUT}"
         fi
+    else
+        log_message "✗ ERROR: Failed to recreate ${CONTAINER}; the previous container is kept as ${BACKUP}"
     fi
 }
 
