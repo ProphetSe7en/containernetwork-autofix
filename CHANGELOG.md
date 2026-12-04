@@ -4,7 +4,38 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- **CNAF waits for the master to be healthy instead of a fixed 15 seconds.**
+  If the master has a healthcheck, CNAF now waits until it reports healthy
+  (up to `MASTER_HEALTH_TIMEOUT`, default 300 seconds) before it touches any
+  dependents. A slow VPN handshake no longer gets its dependents recreated too
+  early, and a fast one no longer waits for nothing. A master without a
+  healthcheck still gets the fixed `RESTART_WAIT_TIME`.
+- **One pass per restart.** Updating the master can start it several times in
+  a row. CNAF now handles a burst like that in a single pass instead of one
+  pass per start, which used to recreate the same containers more than once.
+- **Containers that are already fine are left alone.** Right before it acts on
+  a dependent, CNAF checks whether it is already running in the master's
+  current network, for example because Unraid recreated it itself during an
+  update. Those are skipped instead of being removed and recreated again, which
+  is where the "name is already in use" errors came from.
+
+### Fixed
+
+- **Dependents left behind by a plain restart are repaired at startup.** A
+  plain `docker restart` keeps the master's id but gives it a new network, so
+  a dependent that kept running has no network even though its settings look
+  right. If that happened while CNAF was not running, CNAF now finds those
+  dependents when it starts and recreates them (controlled by
+  `FIX_STALE_ON_START`, like other stranded containers).
+- **The log says why a recreate failed.** The error from Docker is now written
+  to the CNAF log next to "Failed to recreate", and so is a failed
+  `docker stop`.
+
 ### Added
+
+- **`MASTER_HEALTH_TIMEOUT`** (default `300`), see above.
 
 - **`RECREATE_COMPOSE_DEPENDENTS`** (default `false`). Opt-in recreation of
   dependents created by docker compose, with `docker compose up -d --no-deps
@@ -13,7 +44,7 @@ All notable changes to this project will be documented in this file.
   reach the command line, the container is not stopped or removed beforehand,
   the result is verified (running and attached to the current master), and a
   compose container never falls back to a dockerMan template. Takes precedence
-  over `SKIP_COMPOSE_DEPENDENTS`.
+  over `SKIP_COMPOSE_DEPENDENTS`. (PR #7 by @mr-orange)
 - `docker-cli-compose` is now part of the image, so the compose binary no
   longer needs to be bind-mounted from the host.
 

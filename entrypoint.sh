@@ -24,6 +24,12 @@ RECREATE_COMPOSE_DEPENDENTS="${RECREATE_COMPOSE_DEPENDENTS:-false}"
 # Containers left pointing at a dead namespace are already without network, so
 # repairing them when CNAF starts is safe. Set to false to only log them.
 FIX_STALE_ON_START="${FIX_STALE_ON_START:-true}"
+# When the master has a healthcheck, wait up to this many seconds for it to
+# report healthy before recreating dependents. RESTART_WAIT_TIME is only used
+# for a master without a healthcheck.
+MASTER_HEALTH_TIMEOUT="${MASTER_HEALTH_TIMEOUT:-300}"
+[[ "${MASTER_HEALTH_TIMEOUT}" =~ ^[0-9]+$ ]] || MASTER_HEALTH_TIMEOUT=300
+[[ "${RESTART_WAIT_TIME}" =~ ^[0-9]+$ ]] || RESTART_WAIT_TIME=15
 # ================================================================
 
 log_message() {
@@ -136,7 +142,7 @@ recreate_compose_dependent() {
     fi
 
     log_message "Executing: docker compose ${ARGS[*]} up -d --no-deps --force-recreate ${SERVICE}"
-    docker compose "${ARGS[@]}" up -d --no-deps --force-recreate "${SERVICE}" 2>&1 \
+    docker compose "${ARGS[@]}" up -d --no-deps --force-recreate "${SERVICE}" 2>&1 </dev/null \
         | while IFS= read -r line; do log_message "  compose: ${line}"; done
     rc=${PIPESTATUS[0]}
     if [ "${rc}" -ne 0 ]; then
@@ -201,6 +207,70 @@ get_container_id() {
     docker inspect $1 --format "{{.Id}}" 2>/dev/null
 }
 
+# ts_key turns a docker timestamp into text that sorts in time order. Docker
+# prints UTC with the fraction's trailing zeros trimmed (".1Z", ".12Z"), which
+# does not compare correctly as text until the fraction is padded.
+ts_key() {
+    local t=${1%Z} s f=0
+    s=${t%%.*}
+    [ "${s}" != "${t}" ] && f=${t#*.}
+    f="${f}000000000"
+    printf '%s.%s' "${s}" "${f:0:9}"
+}
+
+# master_health prints the master's health status, or nothing when it has no
+# healthcheck (or does not exist at this moment).
+master_health() {
+    docker inspect "${MASTER_CONTAINER}" --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' 2>/dev/null
+}
+
+# joined_current_namespace reports whether a dependent is already running in
+# the master's current network namespace: attached to the current master and
+# started after the master's current start. The id alone does not tell: a plain
+# restart keeps the master's id but gives it a new namespace, and a dependent
+# started before that is cut off even though its id matches. Used to leave
+# alone what Unraid, compose or an earlier pass has already recreated.
+joined_current_namespace() {
+    local container=$1 master_id=$2
+    local mode status dep_started master_started
+    read -r mode status dep_started < <(docker inspect "${container}" \
+        --format '{{.HostConfig.NetworkMode}} {{.State.Status}} {{.State.StartedAt}}' 2>/dev/null)
+    [ "${status}" = "running" ] || return 1
+    case "${mode}" in
+        container:${master_id:0:12}*|container:${MASTER_CONTAINER}) ;;
+        *) return 1 ;;
+    esac
+    master_started=$(docker inspect "${MASTER_CONTAINER}" --format '{{.State.StartedAt}}' 2>/dev/null)
+    [ -n "${master_started}" ] && [ -n "${dep_started}" ] || return 1
+    [[ "$(ts_key "${dep_started}")" > "$(ts_key "${master_started}")" ]]
+}
+
+# wait_for_master waits until the master is ready for its dependents. With a
+# healthcheck that means healthy, up to MASTER_HEALTH_TIMEOUT seconds. The old
+# fixed RESTART_WAIT_TIME was a guess: too short for a slow VPN handshake, and
+# it let CNAF start removing dependents while Unraid was still recreating them
+# itself. A master without a healthcheck still gets the fixed wait.
+wait_for_master() {
+    local health waited=0
+    health=$(master_health)
+    if [ -z "${health}" ] && docker inspect "${MASTER_CONTAINER}" >/dev/null 2>&1; then
+        log_message "${MASTER_CONTAINER} has no healthcheck, waiting ${RESTART_WAIT_TIME} seconds for it to settle..."
+        sleep "${RESTART_WAIT_TIME}"
+        return 0
+    fi
+    log_message "Waiting up to ${MASTER_HEALTH_TIMEOUT} seconds for ${MASTER_CONTAINER} to report healthy..."
+    while [ "${waited}" -lt "${MASTER_HEALTH_TIMEOUT}" ]; do
+        if [ "${health}" = "healthy" ]; then
+            log_message "✓ ${MASTER_CONTAINER} is healthy (after ${waited} seconds)"
+            return 0
+        fi
+        sleep 5
+        waited=$((waited + 5))
+        health=$(master_health)
+    done
+    log_message "⚠ ${MASTER_CONTAINER} is ${health:-not running} after ${MASTER_HEALTH_TIMEOUT} seconds, going ahead so its dependents are at least attached to it"
+}
+
 # template_targets_master reports whether a container's Unraid template says
 # it belongs to our master container. This is the evidence used before
 # touching a container whose network namespace target no longer exists: the
@@ -227,7 +297,7 @@ template_targets_master() {
 # target is gone AND its template names our master, so containers that share
 # another container's namespace are never touched.
 get_stale_dependents() {
-    local master_id=$1
+    local master_id=$1 previous_id=$2
     local stale=()
 
     for container in $(docker ps -a --format "{{.Names}}"); do
@@ -241,6 +311,9 @@ get_stale_dependents() {
         # treats as correct.
         [[ "${master_id}" == ${target}* ]] && continue
         [ "${target}" = "${MASTER_CONTAINER}" ] && continue
+        # On the master's previous id: the caller already has it as a
+        # dependent, so it is neither somebody else's nor worth a log line.
+        [ -n "${previous_id}" ] && [[ "${previous_id}" == ${target}* ]] && continue
 
         # The namespace target still exists, so this is somebody else's
         # pairing. Leave it alone.
@@ -261,6 +334,9 @@ get_stale_dependents() {
 get_dependent_containers() {
     local master_id=$1
     local dependents=()
+    # An empty id would match every container:* network mode, including
+    # containers that share some other container's namespace.
+    [ -n "${master_id}" ] || return 0
     
     for container in $(docker ps -a --format "{{.Names}}"); do
         if [ "$container" != "$MASTER_CONTAINER" ]; then
@@ -459,10 +535,15 @@ recreate_container_from_template() {
     log_message "Docker command: ${SAFE_CMD}"
     log_message "Executing docker run..."
     
-    # Execute the command
-    eval ${DOCKER_CMD}
-    
-    return $?
+    # Execute the command. Docker's error goes into the log, which used to
+    # say only "Failed to recreate" with the reason lost on the console.
+    local RUN_OUTPUT RUN_RC
+    RUN_OUTPUT=$(eval ${DOCKER_CMD} 2>&1 </dev/null)
+    RUN_RC=$?
+    if [ ${RUN_RC} -ne 0 ]; then
+        log_message "  docker run failed: $(printf '%s' "${RUN_OUTPUT}" | tail -n 3)"
+    fi
+    return ${RUN_RC}
 }
 
 # process_dependent recreates one dependent container and reports what
@@ -470,9 +551,18 @@ recreate_container_from_template() {
 # startup check for stranded containers use exactly the same path.
 process_dependent() {
     local CONTAINER=$1 NEW_MASTER_ID=$2
-    local CONTAINER_STATE WAS_RUNNING RM_OUTPUT
+    local CONTAINER_STATE WAS_RUNNING RM_OUTPUT STOP_OUTPUT
 
     log_message "Processing ${CONTAINER}..."
+
+    # Checked again right before acting, because the list was made before
+    # the wait: Unraid recreates dependents on its own when it updates the
+    # master, and removing one it has just recreated only causes churn and
+    # name conflicts.
+    if joined_current_namespace "${CONTAINER}" "${NEW_MASTER_ID}"; then
+        log_message "⊘ ${CONTAINER} is already running on the current ${MASTER_CONTAINER}, left as is"
+        return 0
+    fi
 
     # Opt-in compose path. Handled completely here: whatever happens, a
     # compose container never continues to the stop/remove/template path.
@@ -512,7 +602,8 @@ process_dependent() {
         log_message "${CONTAINER} was ${CONTAINER_STATE}, will remain stopped after rebuild"
     fi
 
-    docker stop ${CONTAINER} 2>/dev/null
+    STOP_OUTPUT=$(docker stop ${CONTAINER} 2>&1) \
+        || log_message "  docker stop ${CONTAINER} failed: ${STOP_OUTPUT}"
     RM_OUTPUT=$(docker rm ${CONTAINER} 2>&1)
     if docker inspect ${CONTAINER} >/dev/null 2>&1; then
         # Removal failed, so docker run would only fail on the name.
@@ -553,7 +644,8 @@ process_dependent() {
 
 log_message "ContainerNetwork AutoFix (CNAF) starting..."
 log_message "Master Container: ${MASTER_CONTAINER}"
-log_message "Restart Wait Time: ${RESTART_WAIT_TIME}s"
+log_message "Restart Wait Time: ${RESTART_WAIT_TIME}s (only for a master without a healthcheck)"
+log_message "Master Health Timeout: ${MASTER_HEALTH_TIMEOUT}s"
 log_message "Max Retries: ${MAX_RETRIES}"
 log_message "Restart Stopped Dependents: ${RESTART_STOPPED_DEPENDENTS}"
 log_message "Skip Compose Dependents: ${SKIP_COMPOSE_DEPENDENTS}"
@@ -611,6 +703,16 @@ fi
 # master changed while CNAF was not running. Set FIX_STALE_ON_START=false to
 # only report them.
 STARTUP_STALE=$(get_stale_dependents ${CURRENT_MASTER_ID})
+# A plain restart of the master while CNAF was down keeps its id, so the check
+# above does not see it, but the dependents that kept running are cut off from
+# its new namespace. They are on our master's id, so they are ours to fix.
+for CONTAINER in ${INITIAL_DEPENDENTS}; do
+    [ "$(docker inspect ${CONTAINER} --format '{{.State.Status}}' 2>/dev/null)" = "running" ] || continue
+    joined_current_namespace ${CONTAINER} ${CURRENT_MASTER_ID} && continue
+    log_message "  ${CONTAINER} was started before ${MASTER_CONTAINER}'s current start, so it is not in its network"
+    STARTUP_STALE="${STARTUP_STALE} ${CONTAINER}"
+done
+STARTUP_STALE=$(printf '%s\n' ${STARTUP_STALE} | sort -u | tr '\n' ' ' | sed 's/ *$//')
 if [ -n "${STARTUP_STALE}" ]; then
     log_message "Stranded containers found at startup: ${STARTUP_STALE}"
     if [ "${FIX_STALE_ON_START}" = "true" ]; then
@@ -636,8 +738,39 @@ fi
 # foreground/background mode changes.
 docker events --filter "container=${MASTER_CONTAINER}" --filter 'event=start' | while read event
 do
-    log_message "${MASTER_CONTAINER} restarted, waiting ${RESTART_WAIT_TIME} seconds for VPN to establish..."
-    sleep ${RESTART_WAIT_TIME}
+    log_message "${MASTER_CONTAINER} started"
+
+    # One pass per restart, not one per start event. Updating the master can
+    # start it more than once in quick succession, and each queued event used
+    # to run its own pass against containers the previous pass, or Unraid,
+    # had just recreated. Events that arrive while we wait are folded into
+    # this pass; if any did, the master started again, so wait again.
+    # A master that keeps restarting would keep this loop going for ever, so
+    # stop folding after twice the health timeout and act on what is there.
+    PASS_START=${SECONDS}
+    while true; do
+        wait_for_master
+        FOLDED=0
+        while read -r -t 1 _extra; do
+            FOLDED=$((FOLDED + 1))
+        done
+        [ "${FOLDED}" -eq 0 ] && break
+        log_message "${MASTER_CONTAINER} started ${FOLDED} more time(s) while CNAF waited, handling it all in one pass"
+        if [ $((SECONDS - PASS_START)) -ge $((MASTER_HEALTH_TIMEOUT * 2)) ]; then
+            log_message "⚠ ${MASTER_CONTAINER} keeps restarting, going ahead without waiting any longer"
+            break
+        fi
+    done
+
+    # Never act on a master that is not there. Dependents would be removed
+    # and could not be recreated, and an empty id would make the next pass
+    # match every container:* network mode on the host. The next start
+    # event brings CNAF back here.
+    if [ "$(docker inspect "${MASTER_CONTAINER}" --format '{{.State.Status}}' 2>/dev/null)" != "running" ] \
+        || [ -z "$(get_container_id ${MASTER_CONTAINER})" ]; then
+        log_message "⚠ ${MASTER_CONTAINER} is not running, leaving its dependents alone until it starts again"
+        continue
+    fi
 
     NEW_MASTER_ID=$(get_container_id ${MASTER_CONTAINER})
     log_message "New ${MASTER_CONTAINER} ID: ${NEW_MASTER_ID:0:12}..."
@@ -645,7 +778,7 @@ do
     BROKEN_CONTAINERS=$(get_dependent_containers ${CURRENT_MASTER_ID})
     # Pick up anything left stranded on a namespace that no longer exists, so
     # one missed cycle is not permanent.
-    STALE_CONTAINERS=$(get_stale_dependents ${NEW_MASTER_ID})
+    STALE_CONTAINERS=$(get_stale_dependents ${NEW_MASTER_ID} ${CURRENT_MASTER_ID})
     if [ -n "${STALE_CONTAINERS}" ]; then
         log_message "Also found stranded containers from an earlier cycle: ${STALE_CONTAINERS}"
         # The two sets overlap: once the old master is gone, its dependents are

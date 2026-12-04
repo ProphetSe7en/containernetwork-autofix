@@ -65,7 +65,8 @@ All configuration is done via environment variables:
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `MASTER_CONTAINER` | `GluetunVPN` | Name of the master container to monitor |
-| `RESTART_WAIT_TIME` | `15` | Seconds to wait after master restarts before recreating dependents |
+| `RESTART_WAIT_TIME` | `15` | Seconds to wait after the master restarts before recreating dependents. Only used when the master has no healthcheck. |
+| `MASTER_HEALTH_TIMEOUT` | `300` | When the master has a healthcheck, CNAF waits until it reports healthy before recreating dependents, for at most this many seconds. If it is still not healthy by then, CNAF goes ahead anyway so the dependents are at least attached to it. |
 | `MAX_LOG_LINES` | `1000` | Maximum number of log lines to keep (automatic rotation) |
 | `MAX_RETRIES` | `10` | Number of times to retry finding master container on startup |
 | `RETRY_DELAY` | `10` | Seconds between retry attempts |
@@ -128,8 +129,9 @@ What CNAF does for a compose dependent:
 2. **Detection**: Identifies the master container's ID and finds all dependent containers
 3. **Monitoring**: Continuously monitors Docker events for master container restarts
 4. **Recreation**: When master restarts:
-   - Waits for configured time (default 15s) for master to stabilize
+   - Waits until the master reports healthy (or `RESTART_WAIT_TIME` if it has no healthcheck). Further starts during the wait are handled in the same pass.
    - Identifies containers still using the old master container ID
+   - Skips any that are already running in the master's current network (for example because Unraid recreated them itself)
    - Records each container's state (running/stopped)
    - Stops and removes each dependent container
    - Recreates from Unraid template
