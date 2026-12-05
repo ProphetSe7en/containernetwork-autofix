@@ -18,7 +18,10 @@ LABEL org.opencontainers.image.version="${VERSION}"
 # - xmlstarlet:  proper XML parser (replaces brittle sed-based template parsing)
 # - procps:      pgrep for healthcheck (busybox pgrep doesn't support -f)
 # - tzdata:      zoneinfo files so the TZ env var is honored in log timestamps
-RUN apk add --no-cache bash docker-cli docker-cli-compose xmlstarlet procps tzdata
+# apk upgrade first, so each build picks up Alpine security fixes published
+# after the alpine:3.24 base image was built.
+RUN apk upgrade --no-cache && \
+    apk add --no-cache bash docker-cli docker-cli-compose xmlstarlet procps tzdata
 
 # Create app directory
 WORKDIR /app
