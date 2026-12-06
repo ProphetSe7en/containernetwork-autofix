@@ -964,7 +964,7 @@ handle_master_start() {
 
 # Run the events pipeline as a background job so that bash's main thread
 # is free to receive signals. Without this, bash blocks waiting for the
-# foreground pipeline and defers SIGTERM until the pipeline returns —
+# foreground pipeline and defers SIGTERM until the pipeline returns,
 # which never happens because docker events runs forever. Result: docker
 # stop has to wait the full --stop-timeout (default 10s) and then SIGKILL.
 #
