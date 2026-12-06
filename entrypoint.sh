@@ -278,13 +278,22 @@ wait_for_master() {
 template_targets_master() {
     local template="/templates/my-${1}.xml"
     [ -f "${template}" ] || return 1
-    local extra network
+    local extra network word
     extra=$(xml_get "${template}" "/Container/ExtraParams")
     network=$(xml_get "${template}" "/Container/Network")
-    case "${extra} ${network}" in
-        *container:${MASTER_CONTAINER}*) return 0 ;;
-        *) return 1 ;;
-    esac
+    # The name has to match whole: a plain substring match took a second
+    # master such as "GluetunVPN-slskd" for "GluetunVPN" and recreated its
+    # dependents as if they were ours. Covers <Network>container:X</Network>,
+    # --net=container:X, --network=container:X and --net container:X, with or
+    # without quotes.
+    for word in ${network} ${extra}; do
+        word=${word//\'/}
+        word=${word//\"/}
+        word=${word#--net=}
+        word=${word#--network=}
+        [ "${word}" = "container:${MASTER_CONTAINER}" ] && return 0
+    done
+    return 1
 }
 
 # get_stale_dependents finds containers whose network namespace points at a
