@@ -30,6 +30,8 @@ FIX_STALE_ON_START="${FIX_STALE_ON_START:-true}"
 MASTER_HEALTH_TIMEOUT="${MASTER_HEALTH_TIMEOUT:-300}"
 [[ "${MASTER_HEALTH_TIMEOUT}" =~ ^[0-9]+$ ]] || MASTER_HEALTH_TIMEOUT=300
 [[ "${RESTART_WAIT_TIME}" =~ ^[0-9]+$ ]] || RESTART_WAIT_TIME=15
+[[ "${MAX_RETRIES}" =~ ^[0-9]+$ ]] || MAX_RETRIES=10
+[[ "${RETRY_DELAY}" =~ ^[0-9]+$ ]] || RETRY_DELAY=10
 # ================================================================
 
 # MASTER_CONTAINER may name several masters, separated by commas, for example
@@ -821,7 +823,18 @@ fi
 # startup_check looks after one master's dependents when CNAF starts.
 startup_check() {
     MASTER_CONTAINER=$1
-    local CURRENT_MASTER_ID=${MASTER_ID[$1]} INITIAL_DEPENDENTS STARTUP_STALE CONTAINER
+    local CURRENT_MASTER_ID INITIAL_DEPENDENTS STARTUP_STALE CONTAINER
+
+    # Read the id again: with another master missing, the retry loop can run
+    # for minutes after this one was found, and it may have been recreated
+    # in the meantime. An old id here would make this check, and the next
+    # pass, look for the dependents in the wrong place.
+    CURRENT_MASTER_ID=$(get_container_id "${MASTER_CONTAINER}")
+    MASTER_ID[$MASTER_CONTAINER]=${CURRENT_MASTER_ID}
+    if [ -z "${CURRENT_MASTER_ID}" ]; then
+        log_message "⚠ ${MASTER_CONTAINER} is gone again, its dependents are handled when it starts"
+        return 0
+    fi
 
     INITIAL_DEPENDENTS=$(get_dependent_containers ${CURRENT_MASTER_ID})
     if [ -n "$INITIAL_DEPENDENTS" ]; then
