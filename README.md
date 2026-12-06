@@ -75,6 +75,14 @@ services:
 
 Already running `buxxdev/containernetwork-autofix`? Change **Repository** in your Unraid template to `ghcr.io/prophetse7en/containernetwork-autofix:latest` and click **Apply**. All variables and paths stay the same.
 
+Also switch to **Advanced View** and point the links at this fork, or Unraid and update tools such as ShipLog keep showing the original project and its release notes:
+
+- **Project Page:** `https://github.com/prophetse7en/containernetwork-autofix`
+- **Support Thread:** `https://github.com/prophetse7en/containernetwork-autofix/issues`
+- **Registry URL:** `https://github.com/prophetse7en/containernetwork-autofix/pkgs/container/containernetwork-autofix`
+
+Installing CNAF fresh from **Apps** sets all of these for you.
+
 ## Configuration
 
 ### Environment variables
