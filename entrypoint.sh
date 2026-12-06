@@ -32,6 +32,34 @@ MASTER_HEALTH_TIMEOUT="${MASTER_HEALTH_TIMEOUT:-300}"
 [[ "${RESTART_WAIT_TIME}" =~ ^[0-9]+$ ]] || RESTART_WAIT_TIME=15
 # ================================================================
 
+# MASTER_CONTAINER may name several masters, separated by commas, for example
+# "GluetunVPN,GluetunVPN-slskd". Each master is handled in its own pass, and
+# during that pass MASTER_CONTAINER holds that master's name, so every function
+# below works on one master at a time exactly as with a single master.
+MASTERS=()
+IFS=',' read -ra _master_list <<< "${MASTER_CONTAINER}"
+for _m in "${_master_list[@]}"; do
+    _m="${_m#"${_m%%[![:space:]]*}"}"
+    _m="${_m%"${_m##*[![:space:]]}"}"
+    [ -z "${_m}" ] && continue
+    case " ${MASTERS[*]} " in *" ${_m} "*) continue ;; esac
+    MASTERS+=("${_m}")
+done
+unset _m _master_list
+[ ${#MASTERS[@]} -eq 0 ] && MASTERS=(GluetunVPN)
+MASTER_CONTAINER="${MASTERS[0]}"
+# The current id of each master, by name.
+declare -A MASTER_ID
+
+# is_master reports whether a container name is one of the configured masters.
+is_master() {
+    local m
+    for m in "${MASTERS[@]}"; do
+        [ "$1" = "${m}" ] && return 0
+    done
+    return 1
+}
+
 log_message() {
     echo "$(date '+%Y-%m-%d %H:%M:%S'): $1" | tee -a ${LOG_FILE}
 }
@@ -276,7 +304,7 @@ wait_for_master() {
 # touching a container whose network namespace target no longer exists: the
 # stored network mode only tells us which id it had, not whose it was.
 template_targets_master() {
-    local template="/templates/my-${1}.xml"
+    local template="/templates/my-${1}.xml" master="${2:-${MASTER_CONTAINER}}"
     [ -f "${template}" ] || return 1
     local extra network word
     extra=$(xml_get "${template}" "/Container/ExtraParams")
@@ -291,7 +319,19 @@ template_targets_master() {
         word=${word//\"/}
         word=${word#--net=}
         word=${word#--network=}
-        [ "${word}" = "container:${MASTER_CONTAINER}" ] && return 0
+        [ "${word}" = "container:${master}" ] && return 0
+    done
+    return 1
+}
+
+# template_targets_other_master reports whether a container's template names
+# one of the other configured masters. Its pass handles that container, so the
+# current pass passes it by without a log line.
+template_targets_other_master() {
+    local m
+    for m in "${MASTERS[@]}"; do
+        [ "${m}" = "${MASTER_CONTAINER}" ] && continue
+        template_targets_master "$1" "${m}" && return 0
     done
     return 1
 }
@@ -312,7 +352,7 @@ get_stale_dependents() {
     for container in $(docker ps -a --format "{{.Names}}"); do
         # Our own backups from a recreate in progress or a failed one.
         case "${container}" in *-cnaf-old) continue ;; esac
-        [ "$container" = "$MASTER_CONTAINER" ] && continue
+        is_master "$container" && continue
         local network_mode target
         network_mode=$(docker inspect $container --format "{{.HostConfig.NetworkMode}}" 2>/dev/null)
         case "${network_mode}" in container:*) ;; *) continue ;; esac
@@ -332,6 +372,8 @@ get_stale_dependents() {
 
         if template_targets_master "${container}"; then
             stale+=("$container")
+        elif template_targets_other_master "${container}"; then
+            continue
         else
             # Note: this function's stdout is captured by the caller, so the
             # log line has to go to stderr or it ends up in the returned list.
@@ -352,7 +394,7 @@ get_dependent_containers() {
     for container in $(docker ps -a --format "{{.Names}}"); do
         # Our own backups from a recreate in progress or a failed one.
         case "${container}" in *-cnaf-old) continue ;; esac
-        if [ "$container" != "$MASTER_CONTAINER" ]; then
+        if ! is_master "$container"; then
             network_mode=$(docker inspect $container --format "{{.HostConfig.NetworkMode}}" 2>/dev/null)
             if [[ $network_mode == container:$master_id* ]]; then
                 dependents+=("$container")
@@ -712,7 +754,11 @@ process_dependent() {
 }
 
 log_message "ContainerNetwork AutoFix (CNAF) starting..."
-log_message "Master Container: ${MASTER_CONTAINER}"
+if [ ${#MASTERS[@]} -eq 1 ]; then
+    log_message "Master Container: ${MASTERS[0]}"
+else
+    log_message "Master Containers: ${MASTERS[*]}"
+fi
 log_message "Restart Wait Time: ${RESTART_WAIT_TIME}s (only for a master without a healthcheck)"
 log_message "Master Health Timeout: ${MASTER_HEALTH_TIMEOUT}s"
 log_message "Max Retries: ${MAX_RETRIES}"
@@ -722,106 +768,138 @@ log_message "Recreate Compose Dependents: ${RECREATE_COMPOSE_DEPENDENTS}"
 log_message "Fix Stranded On Start: ${FIX_STALE_ON_START}"
 rotate_log
 
-# Wait for master container to be ready with retry logic
+# Wait for the masters to be ready with retry logic. CNAF goes on as soon as
+# all of them are there, or with the ones it found once the retries run out.
 RETRY_COUNT=0
-log_message "Waiting for ${MASTER_CONTAINER} to be ready..."
+log_message "Waiting for ${MASTERS[*]} to be ready..."
 
-while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do
-    CURRENT_MASTER_ID=$(get_container_id ${MASTER_CONTAINER})
-    
-    if [ -n "$CURRENT_MASTER_ID" ]; then
-        log_message "✓ ${MASTER_CONTAINER} found! ID: ${CURRENT_MASTER_ID:0:12}..."
-        break
-    fi
-    
+MISSING=()
+while true; do
+    MISSING=()
+    for m in "${MASTERS[@]}"; do
+        [ -n "${MASTER_ID[$m]}" ] && continue
+        id=$(get_container_id "${m}")
+        if [ -n "${id}" ]; then
+            MASTER_ID[$m]=${id}
+            log_message "✓ ${m} found! ID: ${id:0:12}..."
+        else
+            MISSING+=("${m}")
+        fi
+    done
+    [ ${#MISSING[@]} -eq 0 ] && break
     RETRY_COUNT=$((RETRY_COUNT + 1))
-    log_message "Waiting for ${MASTER_CONTAINER}... (attempt ${RETRY_COUNT}/${MAX_RETRIES})"
+    [ $RETRY_COUNT -gt $MAX_RETRIES ] && break
+    log_message "Waiting for ${MISSING[*]}... (attempt ${RETRY_COUNT}/${MAX_RETRIES})"
     sleep ${RETRY_DELAY}
 done
 
-if [ -z "$CURRENT_MASTER_ID" ]; then
-    log_message "✗ ERROR: ${MASTER_CONTAINER} not found after ${MAX_RETRIES} attempts."
+for m in "${MISSING[@]}"; do
+    log_message "✗ ERROR: ${m} not found after ${MAX_RETRIES} attempts."
     # A name that does not match any container is the common cause, and the
     # old message did not help anyone spot it. Show what does exist, and call
     # out a container whose name differs only in capitalisation, which looks
     # correct at a glance.
     CASE_MATCH=$(docker ps -a --format '{{.Names}}' 2>/dev/null \
-        | grep -ix -- "${MASTER_CONTAINER}" | head -1)
+        | grep -ix -- "${m}" | head -1)
     if [ -n "${CASE_MATCH}" ]; then
         log_message "  Did you mean '${CASE_MATCH}'? Container names are case sensitive."
     else
-        log_message "  MASTER_CONTAINER is set to '${MASTER_CONTAINER}'. Containers on this host:"
+        log_message "  MASTER_CONTAINER includes '${m}'. Containers on this host:"
         docker ps -a --format '{{.Names}}' 2>/dev/null | sort | head -25 \
             | while read -r n; do log_message "    ${n}"; done
-        log_message "  Set MASTER_CONTAINER to one of those names exactly, including capitalisation."
+        log_message "  Set MASTER_CONTAINER to those names exactly, including capitalisation."
     fi
+done
+if [ ${#MISSING[@]} -eq ${#MASTERS[@]} ]; then
     log_message "Exiting."
     exit 1
 fi
-
-# Find initial dependent containers
-INITIAL_DEPENDENTS=$(get_dependent_containers ${CURRENT_MASTER_ID})
-if [ -n "$INITIAL_DEPENDENTS" ]; then
-    log_message "Found dependent containers: ${INITIAL_DEPENDENTS}"
-else
-    log_message "No dependent containers found (yet)"
+if [ ${#MISSING[@]} -gt 0 ]; then
+    log_message "Going on with the masters that were found. ${MISSING[*]} is watched too, and its dependents are handled when it starts."
 fi
 
-# Containers stranded on a namespace that no longer exists have no network at
-# all, so fixing them at startup can only help: it covers the case where the
-# master changed while CNAF was not running. Set FIX_STALE_ON_START=false to
-# only report them.
-STARTUP_STALE=$(get_stale_dependents ${CURRENT_MASTER_ID})
-# A plain restart of the master while CNAF was down keeps its id, so the check
-# above does not see it, but the dependents that kept running are cut off from
-# its new namespace. They are on our master's id, so they are ours to fix.
-for CONTAINER in ${INITIAL_DEPENDENTS}; do
-    [ "$(docker inspect ${CONTAINER} --format '{{.State.Status}}' 2>/dev/null)" = "running" ] || continue
-    joined_current_namespace ${CONTAINER} ${CURRENT_MASTER_ID} && continue
-    log_message "  ${CONTAINER} was started before ${MASTER_CONTAINER}'s current start, so it is not in its network"
-    STARTUP_STALE="${STARTUP_STALE} ${CONTAINER}"
-done
-STARTUP_STALE=$(printf '%s\n' ${STARTUP_STALE} | sort -u | tr '\n' ' ' | sed 's/ *$//')
-if [ -n "${STARTUP_STALE}" ]; then
-    log_message "Stranded containers found at startup: ${STARTUP_STALE}"
-    if [ "${FIX_STALE_ON_START}" = "true" ]; then
-        for CONTAINER in ${STARTUP_STALE}; do
-            process_dependent ${CONTAINER} ${CURRENT_MASTER_ID}
-        done
+# startup_check looks after one master's dependents when CNAF starts.
+startup_check() {
+    MASTER_CONTAINER=$1
+    local CURRENT_MASTER_ID=${MASTER_ID[$1]} INITIAL_DEPENDENTS STARTUP_STALE CONTAINER
+
+    INITIAL_DEPENDENTS=$(get_dependent_containers ${CURRENT_MASTER_ID})
+    if [ -n "$INITIAL_DEPENDENTS" ]; then
+        log_message "Found dependent containers of ${MASTER_CONTAINER}: ${INITIAL_DEPENDENTS}"
     else
-        log_message "  FIX_STALE_ON_START=false, leaving them as they are"
+        log_message "No dependent containers of ${MASTER_CONTAINER} found (yet)"
     fi
-fi
 
-# Run the events pipeline as a background job so that bash's main thread
-# is free to receive signals. Without this, bash blocks waiting for the
-# foreground pipeline and defers SIGTERM until the pipeline returns —
-# which never happens because docker events runs forever. Result: docker
-# stop has to wait the full --stop-timeout (default 10s) and then SIGKILL.
-#
-# With background + wait, the trap below fires immediately on SIGTERM
-# (because the wait builtin IS signal-interruptible, unlike foreground
-# pipelines), kills the pipeline children, and exits cleanly within ~1s.
-#
-# The pipeline body itself is byte-identical to upstream — only its
-# foreground/background mode changes.
-docker events --filter "container=${MASTER_CONTAINER}" --filter 'event=start' | while read event
-do
+    # Containers stranded on a namespace that no longer exists have no
+    # network at all, so fixing them at startup can only help: it covers the
+    # case where the master changed while CNAF was not running. Set
+    # FIX_STALE_ON_START=false to only report them.
+    STARTUP_STALE=$(get_stale_dependents ${CURRENT_MASTER_ID})
+    # A plain restart of the master while CNAF was down keeps its id, so the
+    # check above does not see it, but the dependents that kept running are
+    # cut off from its new namespace. They are on our master's id, so they
+    # are ours to fix.
+    for CONTAINER in ${INITIAL_DEPENDENTS}; do
+        [ "$(docker inspect ${CONTAINER} --format '{{.State.Status}}' 2>/dev/null)" = "running" ] || continue
+        joined_current_namespace ${CONTAINER} ${CURRENT_MASTER_ID} && continue
+        log_message "  ${CONTAINER} was started before ${MASTER_CONTAINER}'s current start, so it is not in its network"
+        STARTUP_STALE="${STARTUP_STALE} ${CONTAINER}"
+    done
+    STARTUP_STALE=$(printf '%s\n' ${STARTUP_STALE} | sort -u | tr '\n' ' ' | sed 's/ *$//')
+    if [ -n "${STARTUP_STALE}" ]; then
+        log_message "Stranded containers found at startup: ${STARTUP_STALE}"
+        if [ "${FIX_STALE_ON_START}" = "true" ]; then
+            for CONTAINER in ${STARTUP_STALE}; do
+                process_dependent ${CONTAINER} ${CURRENT_MASTER_ID}
+            done
+        else
+            log_message "  FIX_STALE_ON_START=false, leaving them as they are"
+        fi
+    fi
+}
+
+for m in "${MASTERS[@]}"; do
+    [ -n "${MASTER_ID[$m]}" ] && startup_check "${m}"
+done
+
+# Masters waiting for their pass, in the order they started. A master that
+# starts while another one's pass runs is queued, not lost.
+QUEUE=()
+declare -A QUEUED
+queue_master() {
+    is_master "$1" || return 0
+    [ -n "${QUEUED[$1]}" ] && return 0
+    QUEUED[$1]=1
+    QUEUE+=("$1")
+}
+
+# handle_master_start runs one pass for a master that started: wait until it
+# is ready, then recreate the dependents that are not in its new network.
+handle_master_start() {
+    MASTER_CONTAINER=$1
+    local CURRENT_MASTER_ID=${MASTER_ID[$1]} NEW_MASTER_ID PASS_START FOLDED name
+    local BROKEN_CONTAINERS STALE_CONTAINERS CONTAINER
+
     log_message "${MASTER_CONTAINER} started"
 
     # One pass per restart, not one per start event. Updating the master can
     # start it more than once in quick succession, and each queued event used
     # to run its own pass against containers the previous pass, or Unraid,
     # had just recreated. Events that arrive while we wait are folded into
-    # this pass; if any did, the master started again, so wait again.
+    # this pass; if any did, the master started again, so wait again. Starts
+    # of another master are queued for their own pass.
     # A master that keeps restarting would keep this loop going for ever, so
     # stop folding after twice the health timeout and act on what is there.
     PASS_START=${SECONDS}
     while true; do
         wait_for_master
         FOLDED=0
-        while read -r -t 1 _extra; do
-            FOLDED=$((FOLDED + 1))
+        while read -r -t 1 name; do
+            if [ "${name}" = "${MASTER_CONTAINER}" ]; then
+                FOLDED=$((FOLDED + 1))
+            else
+                queue_master "${name}"
+            fi
         done
         [ "${FOLDED}" -eq 0 ] && break
         log_message "${MASTER_CONTAINER} started ${FOLDED} more time(s) while CNAF waited, handling it all in one pass"
@@ -838,7 +916,7 @@ do
     if [ "$(docker inspect "${MASTER_CONTAINER}" --format '{{.State.Status}}' 2>/dev/null)" != "running" ] \
         || [ -z "$(get_container_id ${MASTER_CONTAINER})" ]; then
         log_message "⚠ ${MASTER_CONTAINER} is not running, leaving its dependents alone until it starts again"
-        continue
+        return 0
     fi
 
     NEW_MASTER_ID=$(get_container_id ${MASTER_CONTAINER})
@@ -866,9 +944,36 @@ do
         done
     fi
 
-    CURRENT_MASTER_ID=${NEW_MASTER_ID}
-    log_message "All dependent containers processed."
+    MASTER_ID[$MASTER_CONTAINER]=${NEW_MASTER_ID}
+    log_message "All dependent containers of ${MASTER_CONTAINER} processed."
     rotate_log
+}
+
+# Run the events pipeline as a background job so that bash's main thread
+# is free to receive signals. Without this, bash blocks waiting for the
+# foreground pipeline and defers SIGTERM until the pipeline returns —
+# which never happens because docker events runs forever. Result: docker
+# stop has to wait the full --stop-timeout (default 10s) and then SIGKILL.
+#
+# With background + wait, the trap below fires immediately on SIGTERM
+# (because the wait builtin IS signal-interruptible, unlike foreground
+# pipelines), kills the pipeline children, and exits cleanly within ~1s.
+#
+# One docker events stream covers every master: several container filters
+# match any of them. Each line is the name of the master that started.
+EVENT_FILTERS=()
+for m in "${MASTERS[@]}"; do
+    EVENT_FILTERS+=(--filter "container=${m}")
+done
+docker events "${EVENT_FILTERS[@]}" --filter 'event=start' --format '{{.Actor.Attributes.name}}' | while read -r name
+do
+    queue_master "${name}"
+    while [ ${#QUEUE[@]} -gt 0 ]; do
+        m=${QUEUE[0]}
+        QUEUE=("${QUEUE[@]:1}")
+        unset "QUEUED[$m]"
+        handle_master_start "${m}"
+    done
 done &
 
 PIPELINE_PID=$!
