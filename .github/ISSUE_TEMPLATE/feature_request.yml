@@ -1,0 +1,27 @@
+name: Feature request
+description: Suggest a new feature or improvement
+labels: ['enhancement']
+body:
+  - type: checkboxes
+    attributes:
+      label: Existing issue check
+      description: Please search open and closed issues first, so we don't end up with duplicates.
+      options:
+        - label: I searched and didn't find an existing request for this
+          required: true
+  - type: textarea
+    attributes:
+      label: What problem are you trying to solve?
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: What would you like to happen?
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Anything else
+      description: Your setup, workarounds you tried, or links to similar features elsewhere.
+    validations:
+      required: false

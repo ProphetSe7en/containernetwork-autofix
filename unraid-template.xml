@@ -9,34 +9,15 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/prophetse7en/containernetwork-autofix/issues</Support>
   <Project>https://github.com/prophetse7en/containernetwork-autofix</Project>
-  <Overview>ContainerNetwork AutoFix (CNAF) - Automatically recreates Docker containers that depend on a master container's network when the master container restarts. Perfect for containers routing through VPN containers like GluetunVPN.&#xD;
-&#xD;
-This is the ProphetSe7en fork of buxxdev/containernetwork-autofix with the Unraid template parser rewritten using xmlstarlet. The rewrite fixes three bugs in the upstream sed-based parser:&#xD;
-- Healthchecks broken after rebuild (XML entities not decoded)&#xD;
-- WebUI right-click broken in Unraid GUI (missing net.unraid.docker.* labels)&#xD;
-- Hardware passthrough lost on rebuild (no Device case in parser)&#xD;
-&#xD;
-The fork is a drop-in replacement: same env vars, same mounts, same behavior - only the Repository line needs to change.&#xD;
-&#xD;
-When a master container (e.g., VPN) restarts and gets a new container ID, dependent containers using --net=container: lose network connectivity. CNAF automatically detects and recreates those dependent containers.&#xD;
-&#xD;
-Features:&#xD;
-- Auto-detects dependent containers&#xD;
-- Preserves container states (running/stopped)&#xD;
-- Smart waiting for VPN establishment&#xD;
-- Automatic log rotation&#xD;
-- Zero manual configuration needed</Overview>
+  <Overview>Recreates containers that use another container's network, like a VPN, when that container restarts or updates. Containers that run with --net=container:name lose their network when that container restarts; CNAF recreates them from their Unraid templates, and keeps the old container until the new one runs. Optional support for docker compose dependents.</Overview>
   <Category>Tools: Network:VPN Status:Stable</Category>
-  <Date>2026-06-06</Date>
+  <ReadMe>https://raw.githubusercontent.com/prophetse7en/containernetwork-autofix/main/README.md</ReadMe>
   <Changes>
-### 2026-06-06
-- v1.3.0: New optional feature. Set `RESTART_STOPPED_DEPENDENTS=true` (under Show advanced) to have CNAF also start dependents that were stopped at the moment the master container restarts. Default stays `false` (original behavior). Only triggers on the master-restart event, CNAF never auto-restarts a container that crashes on its own.
-- v1.2.1: Security fix. Passwords, API keys, and tokens passed to dependent containers via `-e VAR=value` are now masked in CNAF's log file. The container itself still receives the real value, only the on-disk log line is sanitized. Delete or rotate your existing log to clear any previously-logged plaintext.
-
-[Full changelog](https://github.com/ProphetSe7en/containernetwork-autofix/blob/main/CHANGELOG.md)
+For release notes and full version history, see the changelog on GitHub:
+https://github.com/prophetse7en/containernetwork-autofix/blob/main/CHANGELOG.md
   </Changes>
   <WebUI/>
-  <TemplateURL>https://raw.githubusercontent.com/prophetse7en/containernetwork-autofix/main/unraid-template.xml</TemplateURL>
+  <TemplateURL>https://raw.githubusercontent.com/prophetse7en/unraid-templates/main/containernetwork-autofix.xml</TemplateURL>
   <Icon>https://raw.githubusercontent.com/prophetse7en/containernetwork-autofix/main/icon.png</Icon>
   <ExtraParams>--restart=unless-stopped -v /var/run/docker.sock:/var/run/docker.sock -v /boot/config/plugins/dockerMan/templates-user:/templates:ro</ExtraParams>
   <PostArgs/>

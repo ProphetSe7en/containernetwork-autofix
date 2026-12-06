@@ -2,7 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
-## [1.4.0] - 2026-12-04
+## v1.4.1
+
+Security maintenance. No change in behaviour.
+
+### Security
+
+- **Alpine security updates are installed when the image is built.** Each
+  build now installs the Alpine package updates published since the base
+  image was made, instead of waiting for a new base image. This release picks
+  up the current OpenSSL fixes.
+
+## v1.4.0
 
 ### Changed
 
@@ -60,7 +71,7 @@ All notable changes to this project will be documented in this file.
 - `docker-cli-compose` is now part of the image, so the compose binary no
   longer needs to be bind-mounted from the host.
 
-## [1.3.3] - 2026-11-20
+## v1.3.3
 
 ### Fixed
 
@@ -110,7 +121,7 @@ All notable changes to this project will be documented in this file.
   the containers on the host so the right name can be copied. Container names
   are case sensitive, and a single wrong character means CNAF never triggers.
 
-## [1.3.2] - 2026-11-20
+## v1.3.2
 
 ### Fixed
 
@@ -133,7 +144,7 @@ All notable changes to this project will be documented in this file.
   Recreating compose dependents from CNAF is planned as an opt-in feature for
   mixed setups, where the master is managed outside compose.
 
-## [1.3.1] - 2026-11-08
+## v1.3.1
 
 ### Security
 
@@ -141,7 +152,7 @@ All notable changes to this project will be documented in this file.
   2026-11-01 and no longer receives security fixes. The image now uses
   Alpine 3.24, which is supported until 2028.
 
-## [1.3.0] - 2026-06-06
+## v1.3.0
 
 ### Added
 
@@ -160,7 +171,7 @@ All notable changes to this project will be documented in this file.
 
   Concept credit: pull request from @conFrituur exploring the same idea.
 
-## [1.2.1] - 2026-06-06
+## v1.2.1
 
 ### Security
 
@@ -176,7 +187,7 @@ All notable changes to this project will be documented in this file.
   If you have an existing log file, delete or rotate it once to clear
   any previously-logged plaintext values.
 
-## [1.2.0] — 2026-04-26
+## v1.2.0
 
 ### Fixed
 
@@ -215,7 +226,7 @@ All notable changes to this project will be documented in this file.
   releases or after any change to the network-emit block in
   `entrypoint.sh`. No Docker daemon required.
 
-## [1.1.2] — 2026-04-22
+## v1.1.2
 
 ### Changed
 
@@ -231,7 +242,7 @@ All notable changes to this project will be documented in this file.
   what's deferred, and how to report a vulnerability privately via GitHub
   security advisories.
 
-## [1.1.1] — 2026-04-08
+## v1.1.1
 
 ### Fixed
 
@@ -245,7 +256,7 @@ All notable changes to this project will be documented in this file.
   Existing log format is unchanged — only the displayed clock shifts
   to match the configured zone.
 
-## [1.1.0] — 2026-04-07
+## v1.1.0
 
 First release of the **ProphetSe7en/containernetwork-autofix** fork of `buxxdev/containernetwork-autofix`.
 

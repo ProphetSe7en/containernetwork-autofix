@@ -1,39 +1,34 @@
 # Security Policy
 
-## Scope
-
-CNAF is a lightweight bash utility that watches Docker events, re-parses Unraid templates with `xmlstarlet`, and invokes `docker run` to recreate dependent containers when a "master" container's ID changes (typical use: GluetunVPN restarts, dependent containers using `--network container:vpn-gateway` need recreation).
-
-**No HTTP server. No API. No authentication surface. No persisted secrets.** The security-relevant attack surface is entirely on the Docker side.
-
-## Attack surface
-
-| Surface | Mitigation |
-|---------|------------|
-| **Docker socket (`/var/run/docker.sock`)** mounted RW | Unavoidable for the core function (create/remove containers). Container runs with `<Privileged>false</Privileged>` in the Unraid template. Trust boundary is the Unraid host itself — if the host is compromised, CNAF being able to run Docker commands is not additional risk. |
-| **Unraid template parsing** | Switched from hand-rolled `sed`/`grep` (upstream) to `xmlstarlet` in v1.1.0. xmlstarlet is a proper XML parser — entity decoding, element traversal, and attribute extraction are safe against the three parser-bug classes we hit in the upstream build. |
-| **`docker run` argument construction** | Known `eval`-based quoting issues documented in `dev/PROJECT.md` under "Known issues / deferred hardening" (items #1–#6). Ranges from CRITICAL (template with single quotes in label values could break out of quoting) to LOW. Deferred because: (a) Unraid templates are root-controlled files on a trusted host, and (b) fixing the CRITICAL one requires a larger refactor to an argument-array based `docker run`. Tracked for a future v1.2.0 hardening pass. |
-| **Log file writes** | `tee -a ${LOG_FILE}` is unquoted; `LOG_FILE` defaults to a static path. Only exploitable if a user sets it to a path with spaces — low severity, acceptable for upstream-parity. |
-| **Base image drift** | Alpine pinned to `3.21` (was `alpine:latest` before v1.1.2). Predictable security-upgrade cadence — bump pin deliberately when upstream ships a patch worth picking up. |
-
-## What CNAF does NOT have
-
-- No authentication (no UI)
-- No network listener (no CSRF / SSRF concerns)
-- No outbound HTTP (no API keys, no webhook URLs)
-- No persisted credentials of any kind
-- No database or state file (apart from an optional log file)
-
-The "HTTP-security baseline" that applies to the rest of the ProphetSe7en fleet (Clonarr, Constat, vpn-gateway, tagarr, qui-sync) is **not applicable** to CNAF. The security-hardening plan (`docs/security-hardening-plan.md` in the monorepo) explicitly marks CNAF as *"no HTTP — confirmed safe for now"*.
-
 ## Reporting a vulnerability
 
-If you find a security issue in CNAF — especially template-injection scenarios that escape the intended Unraid-template quoting — please open a private security advisory on GitHub:
+Please report security issues privately through a GitHub security advisory:
 
 **https://github.com/prophetse7en/containernetwork-autofix/security/advisories/new**
 
-For non-sensitive issues, regular GitHub issues are fine. We aim to respond within a few days.
+For anything that is not sensitive, a regular GitHub issue is fine. We aim to respond within a few days.
 
 ## Supported versions
 
-Only the current `:latest` image receives security updates. Older tags are immutable snapshots.
+Only the current `:latest` image receives security updates. Older version tags are not updated.
+
+## What CNAF can and cannot do
+
+CNAF is a small script that watches Docker events and recreates containers from their Unraid templates or docker compose files.
+
+- It has no web interface, no network listener and no login.
+- It makes no outbound connections of its own and stores no credentials.
+- It only reads the Unraid templates and compose files, which are mounted read-only.
+- It writes a log file. Environment variable values passed to dependents are masked in it.
+
+## The Docker socket
+
+CNAF needs the Docker socket to stop, create and start containers. Access to the socket is the same as root access to the host, so treat CNAF like any other container with the socket mounted:
+
+- Use the image from `ghcr.io/prophetse7en/containernetwork-autofix`, built from this repository by GitHub Actions.
+- Pin a version tag (for example `:v1.4.0`) if you want to review each update before it runs.
+- The templates CNAF reads are trusted input. Anyone who can edit them can already change what Unraid runs, so CNAF adds no new risk there.
+
+## Base image
+
+The image is built on a pinned Alpine release, and every build installs the Alpine security updates that are published at that moment.

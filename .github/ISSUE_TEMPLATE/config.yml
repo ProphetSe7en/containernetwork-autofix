@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Troubleshooting
+    url: https://github.com/prophetse7en/containernetwork-autofix#troubleshooting
+    about: Common problems and how to read the log

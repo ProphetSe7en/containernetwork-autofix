@@ -1,227 +1,176 @@
-# ContainerNetwork AutoFix (CNAF) — ProphetSe7en fork
+# ContainerNetwork AutoFix (CNAF)
 
-Automatically recreates Docker containers that depend on a master container's network when the master container restarts. Designed for Unraid but works on any Docker host.
+![GitHub Release](https://img.shields.io/github/v/release/ProphetSe7en/containernetwork-autofix?label=latest) ![GitHub last commit](https://img.shields.io/github/last-commit/ProphetSe7en/containernetwork-autofix/main?label=last%20commit)
 
-![GitHub Release](https://img.shields.io/github/v/release/ProphetSe7en/containernetwork-autofix?label=latest)
-![License](https://img.shields.io/badge/license-MIT-green)
+Recreates containers that use another container's network, like a VPN, when that container restarts or updates.
 
-> **About this fork:** This is a fork of [`buxxdev/containernetwork-autofix`](https://github.com/buxxdev/containernetwork-autofix) with the template parser rewritten using `xmlstarlet` instead of hand-rolled `sed` regex. The rewrite fixes three bugs in the upstream parser:
->
-> - **Healthchecks broken after rebuild** — `<ExtraParams>` was not XML-entity-decoded, leaving literal `&amp;gt;` instead of `>` in `--health-cmd` strings (containers stuck `unhealthy`).
-> - **WebUI right-click broken in Unraid GUI** ([upstream issue #1](https://github.com/buxxdev/containernetwork-autofix/issues/1)) — recreated containers were missing `net.unraid.docker.{webui,shell,support,project}` labels.
-> - **Hardware passthrough lost on rebuild** ([upstream issue #2](https://github.com/buxxdev/containernetwork-autofix/issues/2)) — the parser had no `Device` case, so GPU/DVB/USB devices were stripped.
->
-> The fork keeps the upstream env-var contract intact (`MASTER_CONTAINER`, `RESTART_WAIT_TIME`, etc.) so it works as a drop-in replacement — only the `<Repository>` line in your Unraid template needs to change. See [CHANGELOG.md](CHANGELOG.md) for full details.
+Containers that run with `--net=container:<name>` share the network of that container, the master. When the master restarts or is updated, the containers that depend on it lose their network until they are recreated. CNAF watches the master and recreates them for you, from the same Unraid template you created them with.
 
-## Problem It Solves
-
-When using Docker's `--net=container:` networking mode (container networking), dependent containers reference the master container by its container ID. When the master container restarts (e.g., after an update), it gets a new container ID, breaking the network connection for all dependent containers.
-
-**Common scenario:** You have containers routing through a VPN container (like GluetunVPN). When the VPN container updates and restarts, dependent containers lose network connectivity until manually recreated.
-
-**CNAF automates that process.**
+```
+vpn-gateway started
+Waiting up to 300 seconds for vpn-gateway to report healthy...
+✓ vpn-gateway is healthy (after 15 seconds)
+Found broken containers: qBittorrent Prowlarr
+Processing qBittorrent...
+  verify: qBittorrent is running and attached to the current vpn-gateway
+✓ qBittorrent recreated successfully!
+Processing Prowlarr...
+⊘ Prowlarr is already running on the current vpn-gateway, left as is
+All dependent containers processed.
+```
 
 ## Features
 
-- ✅ **Auto-detection** - Automatically finds all containers using the master container's network
-- ✅ **State preservation** - Maintains running/stopped state of dependent containers
-- ✅ **Smart waiting** - Waits for VPN/master container to fully establish before recreating dependents
-- ✅ **Log rotation** - Automatic log management to prevent unbounded growth
-- ✅ **Retry logic** - Handles startup race conditions gracefully
-- ✅ **Zero configuration** - Just set the master container name and it handles the rest
+- **Finds the dependents itself.** Every container that uses the master's network is picked up. There is no list to keep up to date.
+- **Waits for the master to be ready.** If the master has a healthcheck, CNAF waits until it reports healthy. Without one, it waits a fixed number of seconds.
+- **One pass per update.** An update that starts the master several times in a row is handled once.
+- **Leaves working containers alone.** A dependent that already runs in the master's current network, for example because Unraid recreated it itself, is skipped.
+- **Never loses a container.** The old container is kept until the new one exists, and put back if the recreate fails.
+- **Keeps running and stopped as they were.** A stopped dependent stays stopped, unless you ask CNAF to start it.
+- **Repairs at startup.** Dependents that lost their network while CNAF was not running are fixed when it starts.
+- **Docker compose dependents.** Optional: containers created by docker compose are recreated with docker compose.
+- **Keeps your template intact.** Healthchecks, Unraid WebUI labels and passed-through devices (GPU, USB, DVB) carry over to the new container.
+- **Passwords stay out of the log.** The values of a dependent's environment variables are masked in the log, so passwords and API keys never end up there.
 
-## Installation
+## Quick start
 
-### Unraid (Recommended)
+### Unraid
 
-1. Open Unraid Web UI
-2. Go to **Apps** tab
-3. Search for **"ContainerNetwork AutoFix"** or **"CNAF"**
-4. Click **Install**
-5. Configure the master container name (default: GluetunVPN)
-6. Click **Apply**
+1. Go to **Apps** and search for **ContainerNetwork AutoFix**.
+2. Pick your master container in **Master Container Name**, or type its name.
+3. Click **Apply**.
 
-### Docker Run (Manual)
+That's it. CNAF now recreates the master's dependents every time the master restarts.
+
+### docker run
+
 ```bash
 docker run -d \
-  --name='ContainerNetwork-AutoFix' \
+  --name=ContainerNetwork-AutoFix \
   --restart=unless-stopped \
-  -e MASTER_CONTAINER='GluetunVPN' \
-  -e RESTART_WAIT_TIME='15' \
+  -e MASTER_CONTAINER=GluetunVPN \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v /boot/config/plugins/dockerMan/templates-user:/templates:ro \
   -v /mnt/user/appdata/containernetwork-autofix:/var/log \
   ghcr.io/prophetse7en/containernetwork-autofix:latest
 ```
 
+### Docker Compose
+
+```yaml
+services:
+  cnaf:
+    image: ghcr.io/prophetse7en/containernetwork-autofix:latest
+    container_name: ContainerNetwork-AutoFix
+    restart: unless-stopped
+    environment:
+      - MASTER_CONTAINER=GluetunVPN
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /boot/config/plugins/dockerMan/templates-user:/templates:ro
+      - /mnt/user/appdata/containernetwork-autofix:/var/log
+```
+
 ### Switching from upstream
 
-Already running `buxxdev/containernetwork-autofix`? Stop the container, change the `<Repository>` in your Unraid template from `buxxdev/containernetwork-autofix:latest` to `ghcr.io/prophetse7en/containernetwork-autofix:latest`, then Apply. All env vars and mounts stay the same — the fork is a drop-in replacement.
+Already running `buxxdev/containernetwork-autofix`? Change **Repository** in your Unraid template to `ghcr.io/prophetse7en/containernetwork-autofix:latest` and click **Apply**. All variables and paths stay the same.
 
 ## Configuration
 
-All configuration is done via environment variables:
+### Environment variables
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `MASTER_CONTAINER` | `GluetunVPN` | Name of the master container to monitor |
-| `RESTART_WAIT_TIME` | `15` | Seconds to wait after the master restarts before recreating dependents. Only used when the master has no healthcheck. |
-| `MASTER_HEALTH_TIMEOUT` | `300` | When the master has a healthcheck, CNAF waits until it reports healthy before recreating dependents, for at most this many seconds. If it is still not healthy by then, CNAF goes ahead anyway so the dependents are at least attached to it. |
-| `MAX_LOG_LINES` | `1000` | Maximum number of log lines to keep (automatic rotation) |
-| `MAX_RETRIES` | `10` | Number of times to retry finding master container on startup |
-| `RETRY_DELAY` | `10` | Seconds between retry attempts |
-| `RESTART_STOPPED_DEPENDENTS` | `false` | When the master restarts, also start dependents that were stopped at that moment. Default keeps the original behavior (stopped dependents stay stopped). Set to `true` if you want CNAF to bring stopped dependents back up alongside the running ones whenever the master cycles. Note: this only triggers on the master-restart event. CNAF never auto-restarts a container that crashes on its own. |
-| `SKIP_COMPOSE_DEPENDENTS` | `true` | Leave containers created by docker compose alone. CNAF cannot recreate them (they have no Unraid template), and removing one loses it, so the default is to skip and log which compose project to bring up instead. Set to `false` only if you relied on the old behaviour and your `my-<name>.xml` templates are accurate for those containers. |
-| `RECREATE_COMPOSE_DEPENDENTS` | `false` | Opt-in. Recreate dependents created by docker compose with `docker compose up -d --no-deps --force-recreate <service>`, using the project, service and compose files recorded in the container's labels. The compose files must be mounted into CNAF at the same path as on the host (see [Compose dependents](#compose-dependents)). The container is not stopped or removed beforehand, and a compose container is never recreated from a template, whatever fails. Takes precedence over `SKIP_COMPOSE_DEPENDENTS`. |
-| `FIX_STALE_ON_START` | `true` | When CNAF starts, repair containers that point at a network namespace which no longer exists. They have no network in that state, so reconnecting them can only help; this covers a master that changed while CNAF was not running. Set to `false` to only report them. |
+| `MASTER_CONTAINER` | `GluetunVPN` | Name of the master container. Case-sensitive. |
+| `MASTER_HEALTH_TIMEOUT` | `300` | When the master has a healthcheck, CNAF waits until it reports healthy, for at most this many seconds. If it is still not healthy by then, CNAF goes ahead anyway. |
+| `RESTART_WAIT_TIME` | `15` | Seconds to wait after the master starts. Only used when the master has no healthcheck. |
+| `RESTART_STOPPED_DEPENDENTS` | `false` | Set to `true` to also start dependents that were stopped when the master restarted. Only happens when the master restarts; CNAF never restarts a container that stops on its own. |
+| `FIX_STALE_ON_START` | `true` | When CNAF starts, repair dependents that lost their network while it was not running. Set to `false` to only list them in the log. |
+| `RECREATE_COMPOSE_DEPENDENTS` | `false` | Set to `true` to recreate docker compose dependents with docker compose. See [Docker compose dependents](#docker-compose-dependents). |
+| `SKIP_COMPOSE_DEPENDENTS` | `true` | With `RECREATE_COMPOSE_DEPENDENTS=false`, leave docker compose dependents alone and log which project to bring up. Set to `false` only if your Unraid templates for those containers are accurate. |
+| `MAX_RETRIES` | `10` | How many times CNAF looks for the master at startup before it gives up. |
+| `RETRY_DELAY` | `10` | Seconds between those attempts. |
+| `MAX_LOG_LINES` | `1000` | Lines kept in the log file. Older lines are removed. |
 
-## Volume Mounts
+### Volumes
 
-### Required (Unraid)
+| Host path | Container path | Required | Description |
+|-----------|---------------|----------|-------------|
+| `/var/run/docker.sock` | `/var/run/docker.sock` | Yes | Lets CNAF see and recreate containers. |
+| `/boot/config/plugins/dockerMan/templates-user` | `/templates` (read-only) | Yes, on Unraid | The Unraid templates the dependents are recreated from. |
+| `/mnt/user/appdata/containernetwork-autofix` | `/var/log` | No | Keeps the log file across restarts. |
 
-| Volume | Container Path | Description |
-|--------|---------------|-------------|
-| `/var/run/docker.sock` | `/var/run/docker.sock` | Access to Docker daemon |
-| `/boot/config/plugins/dockerMan/templates-user` | `/templates` | Unraid container templates |
+The container has a healthcheck that checks that CNAF can reach Docker and is watching for events.
 
-### Optional
+## How it works
 
-| Volume | Container Path | Description |
-|--------|---------------|-------------|
-| `/mnt/user/appdata/containernetwork-autofix` | `/var/log` | Persistent log storage |
+1. At startup CNAF finds the master and its dependents, and repairs any that lost their network while it was not running.
+2. It then watches Docker for the master starting.
+3. When the master starts, CNAF waits until it is healthy (or `RESTART_WAIT_TIME` without a healthcheck). Further starts during the wait are handled in the same pass.
+4. For each dependent that is not already in the master's current network, CNAF:
+   - stops it and renames it to `<name>-cnaf-old`;
+   - creates the new container from its Unraid template;
+   - checks that the new container is running and attached to the master;
+   - removes the old one, or puts it back if the recreate failed.
+5. A dependent that was stopped before is stopped again afterwards.
 
-## Compose dependents
+A container without an Unraid template is left alone, and the log says it needs to be recreated by hand.
 
-If the master and its dependents all live in one compose project, compose can
-do the job on its own: `network_mode: service:<master>` with `depends_on`, and
-`docker compose up -d`. CNAF fills the gap in mixed setups, where the master is
-an Unraid (dockerMan) container and the dependents are compose services, and
-nothing runs that command when the master restarts.
+## Docker compose dependents
 
-Set `RECREATE_COMPOSE_DEPENDENTS=true` and mount the compose files read-only at
-the **same path** as on the host. CNAF reads the paths from the
-`com.docker.compose.project.config_files` and
-`com.docker.compose.project.working_dir` labels, so they must resolve inside
-the container. For example, with the Compose Manager plugin on Unraid:
+If the master and its dependents are in the same compose project, compose can do the job on its own: `network_mode: service:<master>` with `depends_on`, and `docker compose up -d`. CNAF covers mixed setups, where the master is an Unraid container and the dependents are compose services.
+
+Set `RECREATE_COMPOSE_DEPENDENTS=true` and mount the compose project folders read-only at the **same path** as on the host. CNAF reads the paths from the container's compose labels, so they must exist inside CNAF too. With the Compose Manager plugin on Unraid:
 
 ```
 -v /boot/config/plugins/compose.manager/projects:/boot/config/plugins/compose.manager/projects:ro
 ```
 
-Some plugins add generated override files (Compose Manager writes one under
-`/var/tmp/compose-icon-normalize`); mount those too, or CNAF logs that the file
-was skipped and recreates the service without it.
+Some plugins add generated override files (Compose Manager writes one under `/var/tmp/compose-icon-normalize`). Mount those too, or CNAF logs that the file was skipped and recreates the service without it.
 
-What CNAF does for a compose dependent:
-
-1. Reads project, service, working directory and config files from the labels,
-   rejecting empty, `<no value>` or malformed project/service names.
-2. Runs `docker compose -p <project> [--project-directory <dir>] -f <file>...
-   up -d --no-deps --force-recreate <service>`. The container is not stopped or
-   removed first, so a failure before this point leaves it untouched.
-3. Verifies that the container exists, is running and is attached to the
-   current master id.
-4. Never falls back to a dockerMan template, in any failure path.
-
-## How It Works
-
-1. **Startup**: CNAF starts and waits for the master container to be available
-2. **Detection**: Identifies the master container's ID and finds all dependent containers
-3. **Monitoring**: Continuously monitors Docker events for master container restarts
-4. **Recreation**: When master restarts:
-   - Waits until the master reports healthy (or `RESTART_WAIT_TIME` if it has no healthcheck). Further starts during the wait are handled in the same pass.
-   - Identifies containers still using the old master container ID
-   - Skips any that are already running in the master's current network (for example because Unraid recreated them itself)
-   - Records each container's state (running/stopped)
-   - Stops and removes each dependent container
-   - Recreates from Unraid template
-   - Restores original state
-
-## Use Cases
-
-### VPN Containers (Primary Use Case)
-
-Route multiple containers through a VPN:
-```bash
-# qBittorrent routing through GluetunVPN
-docker run -d \
-  --name=qBittorrent \
-  --net=container:GluetunVPN \
-  ...
-```
-
-When GluetunVPN updates, CNAF automatically recreates qBittorrent with the new network reference.
-
-**Supported VPN Containers:**
-- GluetunVPN
-- OpenVPN-Client
-- WireGuard
-- NordVPN
-- Any container using `--net=container:` mode
+For a compose dependent, CNAF runs `docker compose up -d --no-deps --force-recreate <service>` for its project and checks that the new container runs in the master's network. The container is not stopped or removed first, and it is never recreated from an Unraid template.
 
 ## Troubleshooting
 
-### "Master container not found"
-- Ensure MASTER_CONTAINER name matches exactly (case-sensitive)
-- Check master container is running: `docker ps | grep GluetunVPN`
-- Increase MAX_RETRIES or RETRY_DELAY
+**"Master container not found"**
+- `MASTER_CONTAINER` must match the container name exactly, including upper and lower case.
+- Check that the master runs: `docker ps | grep <name>`.
+- If the master starts slowly at boot, raise `MAX_RETRIES` or `RETRY_DELAY`.
 
-### "Template not found"
-- Unraid only: Ensure templates path is correctly mounted
-- Check template exists: `ls /boot/config/plugins/dockerMan/templates-user/my-CONTAINERNAME.xml`
+**"No template found"**
+- On Unraid, check that the templates folder is mounted at `/templates`.
+- Check that the template exists: `ls /boot/config/plugins/dockerMan/templates-user/my-<name>.xml`.
 
-### "No broken containers found"
-- Normal if no containers are using the master's network
-- Or if dependent containers auto-reconnected
-
-### Logs
-
-View real-time logs:
-```bash
-docker logs -f ContainerNetwork-AutoFix
-```
-
-View log file (if using persistent volume):
-```bash
-tail -f /mnt/user/appdata/containernetwork-autofix/containernetwork-autofix.log
-```
+**Reading the log**
+- Live: `docker logs -f ContainerNetwork-AutoFix`
+- File, with the log volume mounted: `tail -f /mnt/user/appdata/containernetwork-autofix/containernetwork-autofix.log`
 
 ## Limitations
 
-- **Unraid specific**: Currently requires Unraid's template system
-- **Network mode only**: Only handles `--net=container:` mode
-- **Single master**: Monitors one master container at a time
+- Containers are recreated from Unraid templates. Outside Unraid, only docker compose dependents can be recreated; others are left alone.
+- One master container per CNAF. Run a second CNAF for a second master.
 
-## Roadmap
+## About this fork
 
-- [ ] Support for multiple master containers
-
-## Contributing
-
-Issues and pull requests welcome on the fork!
-
-**Fork repository:** https://github.com/prophetse7en/containernetwork-autofix
-**Upstream repository:** https://github.com/buxxdev/containernetwork-autofix
-
-## License
-
-MIT License — see [LICENSE](LICENSE). Original copyright © buxxdev, fork copyright © ProphetSe7en.
+This is a fork of [buxxdev/containernetwork-autofix](https://github.com/buxxdev/containernetwork-autofix). It reads Unraid templates with a real XML parser (`xmlstarlet`), which is why healthchecks, WebUI labels and passed-through devices survive the recreate. It uses the same variables and paths as the original, so you can switch by changing the image.
 
 ## Support
 
-- **Fork issues:** https://github.com/prophetse7en/containernetwork-autofix/issues
-- **GHCR:** https://github.com/prophetse7en/containernetwork-autofix/pkgs/container/containernetwork-autofix
-- **Upstream issues:** https://github.com/buxxdev/containernetwork-autofix/issues
-- **Unraid Forums (upstream thread):** https://forums.unraid.net/topic/194313-support-containernetwork-autofix-cnaf-auto-fix-vpn-dependent-containers/
+- **Bugs and feature requests:** [GitHub issues](https://github.com/prophetse7en/containernetwork-autofix/issues). See [SUPPORT.md](.github/SUPPORT.md) for what to include.
+- **Security issues:** see [SECURITY.md](SECURITY.md).
+
+## Acknowledgments
+
+- **[@buxxdev](https://github.com/buxxdev):** created the original ContainerNetwork AutoFix.
+- **[@mr-orange](https://github.com/mr-orange):** docker compose dependents.
+- **[@conFrituur](https://github.com/conFrituur):** the idea behind `RESTART_STOPPED_DEPENDENTS`.
+
+See [CREDITS.md](CREDITS.md) for the rest.
 
 ## Development
 
-The fork is maintained with active AI assistance (Claude, Anthropic) under human direction. Bug-fix decisions, code review, testing on a real Unraid + Docker stack, and releases are done by ProphetSe7en. Issues and PRs go through a human review.
+CNAF is developed with active AI assistance (Claude, Anthropic) under human direction. Design decisions, code review, testing on a real Unraid server, and releases are done by ProphetSe7en. Issues and pull requests are reviewed by a person.
 
-## Credits
+## License
 
-Original tool created by [@buxxdev](https://github.com/buxxdev). Fork maintained by [@ProphetSe7en](https://github.com/prophetse7en) with bug fixes for the Unraid template parser. See [CREDITS.md](CREDITS.md).
-
----
-
-**ContainerNetwork AutoFix (CNAF)** - Keep your container networks healthy, automatically.
+[MIT](LICENSE). Original copyright buxxdev, fork copyright ProphetSe7en.

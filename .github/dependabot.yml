@@ -16,9 +16,6 @@ updates:
       github-actions:
         patterns:
           - "*"
-    labels:
-      - dependencies
-      - github-actions
     commit-message:
       prefix: ci
       include: scope
@@ -33,9 +30,6 @@ updates:
     cooldown:
       default-days: 7
     open-pull-requests-limit: 3
-    labels:
-      - dependencies
-      - docker
     commit-message:
       prefix: deps(docker)
       include: scope

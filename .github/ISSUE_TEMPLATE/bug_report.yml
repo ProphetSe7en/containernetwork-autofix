@@ -1,0 +1,49 @@
+name: Bug report
+description: Something does not work as expected
+labels: ['bug']
+body:
+  - type: checkboxes
+    attributes:
+      label: Existing issue check
+      description: Please search open and closed issues first, so we don't end up with duplicates.
+      options:
+        - label: I searched and didn't find an existing issue for this bug
+          required: true
+  - type: textarea
+    attributes:
+      label: What's happening
+      description: Describe what you see, for example which containers lost their network or were not recreated.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: What should happen instead
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Your setup
+      description: How the dependents were created matters most, because CNAF handles each kind differently.
+      value: |
+        - CNAF version:
+        - OS / Unraid version:
+        - Master container (name and image):
+        - Master has a healthcheck: yes / no
+        - Dependents created by: Unraid template / docker compose / docker run
+      render: markdown
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: CNAF log
+      description: |
+        The log from just before to just after the master restarted. With the default Unraid template it is at /mnt/user/appdata/containernetwork-autofix/containernetwork-autofix.log. Environment variable values are already masked in it.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Anything else
+      description: Screenshots, links or related issues. You can drag and drop images into this field.
+    validations:
+      required: false
