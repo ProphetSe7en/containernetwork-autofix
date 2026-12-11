@@ -179,6 +179,10 @@ See [CREDITS.md](CREDITS.md) for the rest.
 
 CNAF is developed with active AI assistance (Claude, Anthropic) under human direction. Design decisions, code review, testing on a real Unraid server, and releases are done by ProphetSe7en. Issues and pull requests are reviewed by a person.
 
+## Sponsoring
+
+CNAF is free and open source. If you like it and want to support the development of this fork, you can sponsor it on [GitHub Sponsors](https://github.com/sponsors/ProphetSe7en) or [Ko-fi](https://ko-fi.com/prophetse7en), once or monthly. Thank you either way.
+
 ## License
 
 [MIT](LICENSE). Original copyright buxxdev, fork copyright ProphetSe7en.
