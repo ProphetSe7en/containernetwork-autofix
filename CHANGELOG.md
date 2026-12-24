@@ -2,6 +2,29 @@
 
 All notable changes to this project will be documented in this file.
 
+## v1.6.0
+
+### Added
+
+- **Web UI.** Turn it on with `WEB_UI=true`, a `/config` volume and port
+  6065. The page shows each master and the containers on its network, live,
+  what each pass did step by step, and the log. Without `WEB_UI=true` CNAF
+  works exactly as before. See [Web UI](README.md#web-ui).
+- **Change settings without restarting.** The settings can be changed in the
+  web UI and take effect right away. A setting given as a container variable
+  still wins and is shown locked in the page.
+- **Set the master from the page.** With the web UI on, CNAF keeps running
+  when it cannot find the master at startup, instead of stopping after its
+  retries. You can then pick the master in the page, or start it later.
+
+### Changed
+
+- **New installs leave the advanced settings empty.** In the Unraid template,
+  only the master name is filled in. An empty setting uses its default, and
+  with the web UI on you can change it in the page. Existing installs keep
+  their values; with the web UI on, those settings show as locked in the
+  page until you empty them in the template.
+
 ## v1.5.2
 
 Security maintenance. No change in how CNAF handles your containers.

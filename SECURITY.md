@@ -16,10 +16,21 @@ Only the current `:latest` image receives security updates. Older version tags a
 
 CNAF is a small script that watches Docker events and recreates containers from their Unraid templates or docker compose files.
 
-- It has no web interface, no network listener and no login.
-- It makes no outbound connections of its own and stores no credentials.
+- Without `WEB_UI=true` it has no web interface and no network listener.
+- It makes no outbound connections of its own. Without the web UI it stores no credentials.
 - It only reads the Unraid templates and compose files, which are mounted read-only.
 - It writes a log file. Environment variable values passed to dependents are masked in it.
+
+## The web UI
+
+The web UI is off unless you set `WEB_UI=true`.
+
+- **Login.** The first visit creates the account. The password is stored as a bcrypt hash in `/config/auth.json`, readable only by its owner. By default devices on your local network skip the login; turn that off in Settings, Security if you want a login everywhere.
+- **Limits on guessing.** Login attempts are limited to 5 per minute per address. Changing who may skip the login, or the trusted proxies, asks for the password again.
+- **Browser protections.** Forms and requests that change something need a token the page sets, so another site cannot make your browser change CNAF. The page loads no scripts or fonts from elsewhere and cannot be shown inside another site.
+- **Read-only Docker access.** The web UI process only reads from Docker, from a short list of read requests that a test enforces. Every change to a container is made by CNAF itself, as before. The page never reads or shows the environment variables of your containers.
+- **Separate from the engine.** If the web UI stops, CNAF keeps working and starts the page again.
+- **Do not put port 6065 on the internet directly.** If you want to reach it from outside, use a reverse proxy or a VPN, and set Trusted Proxies.
 
 ## The Docker socket
 

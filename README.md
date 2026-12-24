@@ -32,6 +32,46 @@ All dependent containers processed.
 - **Docker compose dependents.** Optional: containers created by docker compose are recreated with docker compose.
 - **Keeps your template intact.** Healthchecks, Unraid WebUI labels and passed-through devices (GPU, USB, DVB) carry over to the new container.
 - **Passwords stay out of the log.** The values of a dependent's environment variables are masked in the log, so passwords and API keys never end up there.
+- **Optional web UI.** A page with live status for each master and its containers, every pass step by step, the log and the settings. Off by default.
+
+## Web UI
+
+CNAF has an optional web page. It shows each master and the containers on its network, what CNAF did step by step, the log, and the settings. It is off by default, and CNAF works the same without it.
+
+To turn it on in Unraid, edit the CNAF container:
+
+1. **Web UI:** set to `true`.
+2. **Config:** a folder for the page's login, settings and history, for example `/mnt/user/appdata/containernetwork-autofix`. The page does not start without it.
+3. **Web UI Port:** `6065`, or any free port.
+
+With `docker run` or compose, add `WEB_UI=true`, a volume at `/config` and port `6065`.
+
+Then open `http://<your-server>:6065`. The first visit asks you to create a username and password.
+
+What the page shows:
+
+- **Overview:** each master with lines to the containers that use its network, coloured by status. It updates within a second when a container starts or stops. Containers whose network is gone and that no master owns are listed on their own.
+- **Activity:** each pass step by step: the wait for the master, and for each container whether it was stopped, recreated and checked. Kept across restarts.
+- **Log:** the CNAF log as it is written, with a filter and a download button.
+- **Settings:** the same settings as the container variables, changed without restarting CNAF. A setting you also give as a container variable is used as it is and shown locked. Clear it in the template to change it in the page.
+
+**Logging in.** By default, devices on your local network skip the login, the same as Sonarr and Radarr. You can change that in **Settings, Security**. If you reach CNAF through a reverse proxy (SWAG, Nginx Proxy Manager, Traefik), add the proxy under **Trusted Proxies**, or every request through it counts as local.
+
+**Forgot your password?** There is no reset link, so you remove the login and create it again:
+
+1. Stop the CNAF container.
+2. In the folder you set as **Config**, delete `auth.json` and `sessions.json`.
+3. Start CNAF and open the page. It asks for a new username and password, like the first time.
+
+Your settings and history are kept. The API key changes, so copy the new one from Settings if you use it anywhere. From the Unraid terminal, with your own container name and folder:
+
+```
+docker stop CNAF
+rm /mnt/user/appdata/containernetwork-autofix/auth.json /mnt/user/appdata/containernetwork-autofix/sessions.json
+docker start CNAF
+```
+
+The page only reads from Docker. Containers are still stopped, recreated and started by CNAF itself, the same way as without the page.
 
 ## Quick start
 
@@ -88,6 +128,8 @@ Installing CNAF fresh from **Apps** sets all of these for you.
 
 ### Environment variables
 
+Leave a variable empty to use its default. With the web UI on, a variable that has a value is shown locked in the page.
+
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `MASTER_CONTAINER` | `GluetunVPN` | Name of the master container. Case-sensitive. For several masters, separate the names with commas, for example `GluetunVPN,GluetunVPN-slskd`. |
@@ -97,9 +139,13 @@ Installing CNAF fresh from **Apps** sets all of these for you.
 | `FIX_STALE_ON_START` | `true` | When CNAF starts, repair dependents that lost their network while it was not running. Set to `false` to only list them in the log. |
 | `RECREATE_COMPOSE_DEPENDENTS` | `false` | Set to `true` to recreate docker compose dependents with docker compose. See [Docker compose dependents](#docker-compose-dependents). |
 | `SKIP_COMPOSE_DEPENDENTS` | `true` | With `RECREATE_COMPOSE_DEPENDENTS=false`, leave docker compose dependents alone and log which project to bring up. Set to `false` only if your Unraid templates for those containers are accurate. |
-| `MAX_RETRIES` | `10` | How many times CNAF looks for the masters at startup. After that it goes on with the ones it found, and stops only if it found none. |
+| `MAX_RETRIES` | `10` | How many times CNAF looks for the masters at startup. After that it goes on with the ones it found. If it found none, it stops, or with the web UI on it keeps running so you can set the master in the page. |
 | `RETRY_DELAY` | `10` | Seconds between those attempts. |
 | `MAX_LOG_LINES` | `1000` | Lines kept in the log file. Older lines are removed. |
+| `WEB_UI` | `false` | Set to `true` to turn on the web UI. Needs a volume at `/config`. |
+| `WEB_UI_PORT` | `6065` | Port the web UI listens on inside the container. |
+| `TRUSTED_NETWORKS` | | Optional. Networks that skip the login, comma-separated (for example `192.168.1.0/24`). When set, it replaces the setting in the page. |
+| `TRUSTED_PROXIES` | | Optional. Reverse proxies whose forwarded address CNAF trusts, comma-separated. When set, it replaces the setting in the page. |
 
 ### Volumes
 
@@ -108,6 +154,7 @@ Installing CNAF fresh from **Apps** sets all of these for you.
 | `/var/run/docker.sock` | `/var/run/docker.sock` | Yes | Lets CNAF see and recreate containers. |
 | `/boot/config/plugins/dockerMan/templates-user` | `/templates` (read-only) | Yes, on Unraid | The Unraid templates the dependents are recreated from. |
 | `/mnt/user/appdata/containernetwork-autofix` | `/var/log` | No | Keeps the log file across restarts. |
+| `/mnt/user/appdata/containernetwork-autofix` | `/config` | With the web UI | Login, settings and history for the web UI. Can be the same folder as the log. |
 
 The container has a healthcheck that checks that CNAF can reach Docker and is watching for events.
 
